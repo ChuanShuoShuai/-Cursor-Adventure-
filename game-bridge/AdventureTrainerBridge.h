@@ -7,9 +7,11 @@ class UWorld;
 
 // 修改器桥（独立修改器 CursorAdventureTrainer 的「游戏内实时修改」游戏侧端点）。
 //
-// 只通过两个文本文件通信（都在 <ProjectSavedDir>/Trainer/ 下），不注入、不开端口、不改游戏内存：
+// 只通过文本文件通信（都在 <ProjectSavedDir>/Trainer/ 下），不注入、不开端口、不改游戏内存：
 //   cmd.txt    修改器写 → 游戏读：完整期望状态（fly/god/onehit/infmp/noenc/speed/tp_seq/tp_x/tp_y/tp_z）
 //   state.txt  游戏写 → 修改器读（约 4Hz）：seq/map/map_label/state/flying/x/y/z/foot_z + 每个 spot=名,x,y,脚底Z
+//   battle.txt 游戏写 → 修改器读（约 4Hz，战场实时监控面板）：phase/turn/acting_*/action_*/flags
+//              + 每个 party=/enemy= 行（HP/MP/行动条/状态/Buff）+ order=/log= 行；不在战斗时 battle=0
 //
 // 没有 cmd.txt 时所有开关保持默认（关）；游戏侧只多花一次「文件是否存在」的检查。
 //

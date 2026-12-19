@@ -1,9 +1,10 @@
 # 鼠标 · 修改器（CursorAdventure Trainer）
 
-《鼠标》（CursorAdventure，UE 5.8 / 5.9）的**独立单文件修改器**，两种模式：
+《鼠标》（CursorAdventure，UE 5.8 / 5.9）的**独立单文件修改器**，三种模式：
 
 - **存档修改（离线）**：改本地 `.sav`（GVAS，UE 5.4+ 标签布局，5.8 / 5.9 存档实测）。
 - **游戏内修改（实时）**：游戏运行时即时生效 —— 主角飞行、移动加速（2× 等）、传送（地点 / 坐标）、无敌、一击必杀、无限真气、不遇敌。
+- **战场监控（实时）**：战斗中实时查看我方 / 敌方单位（生命、真气、行动条、状态、Buff）、行动顺序与战斗日志（只读）。
 
 不注入进程、不开端口、不联网。C# WinForms（.NET 8，`net8.0-windows`）。
 
@@ -42,9 +43,19 @@
 - 传送坐标：X / Y / Z（**Z = 脚底高度，地面 0**）；「读取当前坐标」先填入再微调。
 - 实时修改不写存档；**关闭修改器或退出游戏后自动失效**（关闭时把开关全关）。
 
+### C. 战场监控（实时，同一份桥接即可）
+
+顶部切到「战场监控 · 实时」，连上游戏后每 0.35s 刷新（游戏侧约 4Hz 写 `Saved/Trainer/battle.txt`）：
+
+- 状态行：`● 战斗中 · 第 N 回合 · 阶段 · 轮到谁 / 谁出手中 · 最近出招`；不在战斗 / 已结算各有提示。
+- 本场规则：首领战 / 神树试炼 / 洞口三人埋伏 / 林深单挑 / 石像剧本 / 帅锅答题 / 等待作答 / 本场无奖励 / 禁止逃跑 / 禁用道具 / 回合上限。
+- 我方 / 敌方两栏，每位单位一张卡片：名字（敌方附 MonsterID）、生命条、真气条、行动条 %、状态（出手中 / 防御中 / AI 自动 / 已倒下 / 首领）与 Buff（身法、防御、全属性、血上限、属性借取、吸取）。
+- 行动顺序（按身法，★ = 当前行动者）与最近 8 条战斗日志（最新一条高亮）。
+- 只读展示，不改战斗状态；旧桥接版没有 `battle.txt` 时提示「游戏已连接，但未收到战场数据」。
+
 ## 游戏内修改是怎么实现的（不注入）
 
-修改器与游戏只通过 `Saved/Trainer/` 下的两个纯文本文件通信：
+修改器与游戏只通过 `Saved/Trainer/` 下的三个纯文本文件通信（`cmd.txt` / `state.txt` / `battle.txt`）：
 
 ```
 cmd.txt（修改器写 → 游戏读，约 0.08s 轮询）        state.txt（游戏写 → 修改器读，约 4Hz）
@@ -53,11 +64,21 @@ fly=0/1   god=0/1   onehit=0/1                    seq=<已应用的 tp_seq>   ma
 infmp=0/1  noenc=0/1  speed=2                     state=<EAdventureState>  flying=0/1
 tp_seq=<递增序号>                                  x= y= z= foot_z=
 tp_x= tp_y= tp_z=                                 spot=出生点,100.0,200.0,0.0   （可多行）
+
+battle.txt（游戏写 → 修改器读，约 4Hz；单位行用制表符分列）
+v=1
+battle=0/1  ended=0/1  phase=  turn=  menu=  turn_party=  acting_side=  acting_idx=  acting_timer=
+action_name=  action_actor=  action_side=  action_time=
+flags=boss;oracle;ambush;laststand;stoneboss;quiz;quizawait=<题号>;noreward;noflee;noitems;roundlimit=<N>
+order=<0我/1敌>\t<名字>\t<行动条>\t<0/1 当前行动>
+party=<下标>\t<名字>\t<HP>\t<上限>\t<真气>\t<上限>\t<行动条>\t<状态tags>\t<Buff摘要>
+enemy=<下标>\t<名字>\t<MonsterID>\t<HP>\t<上限>\t<真气>\t<上限>\t<行动条>\t<状态tags>\t<Buff摘要>
+log=<战斗日志，最多最近 8 条>
 ```
 
 游戏侧（`game-bridge/AdventureTrainerBridge.cpp`）：
 
-- 在玩家控制器 `PlayerTick` 里调 `Tick`：读 `cmd.txt`；施加飞行 / 速度 / 无限真气 / 传送；写 `state.txt`（坐标、地图、可传送地点）。
+- 在玩家控制器 `PlayerTick` 里调 `Tick`：读 `cmd.txt`；施加飞行 / 速度 / 无限真气 / 传送；写 `state.txt`（坐标、地图、可传送地点）与 `battle.txt`（只读 `Ctl->Battle` 的快照：阶段、回合、我方/敌方单位、行动顺序、日志；不在战斗时写 `battle=0`）。
 - 存档/关卡侧的 3 处闸门：
   - 探索 Tick 的浮空/卡住兜底在「飞行中或刚传送完 1.5s」时被跳过并清零计时（否则会被拽回出生点）。
   - 接触遇敌的条件加 `!IsNoEncounterEnabled()`。

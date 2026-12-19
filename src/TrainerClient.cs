@@ -2,8 +2,10 @@
 //
 // 协议（纯文本，都在 <Saved>/Trainer/ 下）：
 //   cmd.txt    修改器写 → 游戏读：完整期望状态（fly/god/onehit/infmp/noenc/speed/tp_seq/tp_x/tp_y/tp_z）
-//   state.txt  游戏写 → 修改器读（约 4Hz）：seq/map/map_label/state/flying/x/y/z/foot_z + 每个 spot=名,x,y,脚底z
-// 没有运行游戏时只读不到新的 state.txt ⇒ 界面显示「未连接」，cmd.txt 留在原地等游戏读取。
+//   state.txt  游戏写 → 修改器读（约 4Hz）：seq/map/map_label/state/flying/x/y/z/foot_z + 每个 spot=名,x,y,脚底Z
+//   battle.txt 游戏写 → 修改器读（约 4Hz，战场实时监控）：battle/ended/phase/turn/turn_party/acting_*/action_*/flags
+//              + 每个 order=/party=/enemy= 行（制表符分列）+ 最近 8 条 log=；不在战斗时 battle=0
+// 没有运行游戏时只读不到新的 state.txt / battle.txt ⇒ 界面显示「未连接」，cmd.txt 留在原地等游戏读取。
 
 using System;
 using System.Collections.Generic;
@@ -60,6 +62,7 @@ public static class TrainerClient
 {
     public const string StateFile = "state.txt";
     public const string CmdFile = "cmd.txt";
+    public const string BattleFile = "battle.txt";
 
     /// <summary>state.txt 多久没更新算「未连接」（游戏约 4 次/秒刷新）。</summary>
     private static readonly TimeSpan FreshWindow = TimeSpan.FromSeconds(2.5);
@@ -115,7 +118,7 @@ public static class TrainerClient
             if (DateTime.UtcNow - t >= FreshWindow) return st;
             st.Fresh = true;
 
-            foreach (var raw in File.ReadAllLines(path, Encoding.UTF8))
+            foreach (var raw in ReadLinesShared(path))
             {
                 var line = raw.Trim();
                 int eq = line.IndexOf('=');
@@ -176,6 +179,113 @@ public static class TrainerClient
             File.WriteAllText(Path.Combine(trainerDir, CmdFile), sb.ToString(), new UTF8Encoding(false));
         }
         catch { /* 写不进（权限等）：忽略，下次操作再试 */ }
+    }
+
+    // ---- 战场实时监控（battle.txt）----
+
+    /// <summary>读战场监控文件。不在新鲜窗口内（游戏没开 / 桥未写）⇒ Fresh=false。</summary>
+    public static BattleState ReadBattle(string trainerDir)
+    {
+        var st = new BattleState();
+        string path = Path.Combine(trainerDir, BattleFile);
+        try
+        {
+            if (!File.Exists(path)) return st;
+            var t = File.GetLastWriteTimeUtc(path);
+            if (DateTime.UtcNow - t >= FreshWindow) return st;
+            st.Fresh = true;
+
+            foreach (var raw in ReadLinesShared(path))
+            {
+                var line = raw.TrimEnd('\r');
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string k = line.Substring(0, eq).Trim();
+                string v = line.Substring(eq + 1);
+                switch (k)
+                {
+                    case "battle": st.InBattle = v == "1"; break;
+                    case "ended": st.Ended = v == "1"; break;
+                    case "phase": st.Phase = ParseInt(v, -1); break;
+                    case "turn": st.Turn = ParseInt(v, 0); break;
+                    case "menu": st.Menu = ParseInt(v, 0); break;
+                    case "turn_party": st.TurnParty = ParseInt(v, -1); break;
+                    case "acting_side": st.ActingSide = ParseInt(v, 0); break;
+                    case "acting_idx": st.ActingIdx = ParseInt(v, -1); break;
+                    case "acting_timer": st.ActingTimer = ParseFloat(v, 0f); break;
+                    case "action_name": st.ActionName = v; break;
+                    case "action_actor": st.ActionActor = v; break;
+                    case "action_side": st.ActionSide = ParseInt(v, 0); break;
+                    case "action_time": st.ActionTime = ParseFloat(v, 999f); break;
+                    case "flags": st.FlagsRaw = v; break;
+                    case "end_title": st.EndTitle = v; break;
+                    case "end_sub": st.EndSub = v; break;
+                    case "log": st.Log.Add(v); break;
+                    case "order": ParseOrderLine(v, st.Order); break;
+                    case "party": ParseUnitLine(v, st.Party, false); break;
+                    case "enemy": ParseUnitLine(v, st.Enemies, true); break;
+                }
+            }
+        }
+        catch { /* 读一半/被占用：下一拍再读 */ }
+        return st;
+    }
+
+    private static void ParseOrderLine(string v, List<BattleOrderEntry> target)
+    {
+        var f = v.Split('\t');
+        if (f.Length < 4) return;
+        target.Add(new BattleOrderEntry
+        {
+            IsEnemy = f[0] == "1",
+            Name = f[1],
+            Bar = ParseFloat(f[2], 0f),
+            Acting = f[3] == "1",
+        });
+    }
+
+    // party=索引 \t 名字 \t HP \t 上限 \t 真气 \t 上限 \t 行动条 \t 状态tags \t Buff串
+    // enemy=索引 \t 名字 \t MonsterID \t HP \t 上限 \t 真气 \t 上限 \t 行动条 \t 状态tags \t Buff串
+    private static void ParseUnitLine(string v, List<BattleUnit> target, bool enemy)
+    {
+        var f = v.Split('\t');
+        if (f.Length < (enemy ? 10 : 9)) return;
+        var u = new BattleUnit();
+        int o = 0;
+        u.Index = ParseInt(f[o++], target.Count);
+        u.Name = f[o++];
+        if (enemy) u.MonsterId = f[o++];
+        u.HP = ParseInt(f[o++], 0);
+        u.MaxHP = ParseInt(f[o++], 0);
+        u.MP = ParseInt(f[o++], 0);
+        u.MaxMP = ParseInt(f[o++], 0);
+        u.Bar = ParseFloat(f[o++], 0f);
+        string flags = f[o++];
+        u.Buffs = o < f.Length ? f[o] : "";
+        foreach (var tag in flags.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            switch (tag)
+            {
+                case "alive": u.Alive = true; break;
+                case "dead": u.Alive = false; break;
+                case "defend": u.Defend = true; break;
+                case "acting": u.Acting = true; break;
+                case "auto": u.Auto = true; break;
+                case "boss": u.Boss = true; break;
+            }
+        }
+        target.Add(u);
+    }
+
+    /// <summary>与游戏写入并发也能读（FileShare.ReadWrite）：避免读到写一半时抛共享冲突。</summary>
+    private static string[] ReadLinesShared(string path)
+    {
+        var list = new List<string>();
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(fs, Encoding.UTF8, true);
+        string? ln;
+        while ((ln = sr.ReadLine()) != null) list.Add(ln);
+        return list.ToArray();
     }
 
     private static int ParseInt(string s, int fallback)

@@ -49,6 +49,7 @@ namespace
 	FString TrainerDir() { return FPaths::ProjectSavedDir() / TEXT("Trainer"); }
 	FString TrainerCmdPath() { return TrainerDir() / TEXT("cmd.txt"); }
 	FString TrainerStatePath() { return TrainerDir() / TEXT("state.txt"); }
+	FString TrainerBattlePath() { return TrainerDir() / TEXT("battle.txt"); }
 
 	bool ParseSwitch(const FString& V)
 	{
@@ -128,6 +129,144 @@ namespace
 		}
 	}
 
+	// 战场监控的字段分隔符是制表符：名字 / 日志里的制表符和换行一律压成空格，防止把一行拆错。
+	FString CleanField(const FString& In)
+	{
+		FString S = In;
+		S.ReplaceInline(TEXT("\t"), TEXT(" "));
+		S.ReplaceInline(TEXT("\r"), TEXT(" "));
+		S.ReplaceInline(TEXT("\n"), TEXT(" "));
+		return S;
+	}
+
+	// 一位参战者的 Buff 摘要（中文短标签，修改器原样显示）：
+	// 只有确实在生效的项才写，没有就返回空串。%+d 带正负号（减益是负数）。
+	FString BuffSummary(const FBattleCombatant& C)
+	{
+		TArray<FString> Parts;
+		if (C.BuffShenfaPct != 0 && C.BuffShenfaTurns > 0)
+			Parts.Add(FString::Printf(TEXT("身法%+d%%(%d回合)"), C.BuffShenfaPct, C.BuffShenfaTurns));
+		if (C.BuffFangyuPct != 0 && C.BuffFangyuTurns > 0)
+			Parts.Add(FString::Printf(TEXT("防御%+d%%(%d回合)"), C.BuffFangyuPct, C.BuffFangyuTurns));
+		if (C.BuffAllStatPct != 0)
+			Parts.Add(FString::Printf(TEXT("全属性%+d%%"), C.BuffAllStatPct));
+		if (C.BuffMaxHPPct != 0 && C.BuffMaxHPTurns > 0)
+			Parts.Add(FString::Printf(TEXT("血上限-%d%%(%d回合)"), C.BuffMaxHPPct, C.BuffMaxHPTurns));
+		if (C.PixelAbsorbTurns > 0 && C.PixelAbsorbPct > 0)
+			Parts.Add(FString::Printf(TEXT("借取%d%%(%d回合)"), C.PixelAbsorbPct, C.PixelAbsorbTurns));
+		if (C.DrainGainHP != 0 || C.DrainGainWu != 0 || C.DrainGainLing != 0
+			|| C.DrainGainDef != 0 || C.DrainGainShen != 0 || C.DrainGainJY != 0)
+		{
+			Parts.Add(FString::Printf(TEXT("吸取(血%d 武%d 灵%d 防%d 身%d 运%d)"),
+				C.DrainGainHP, C.DrainGainWu, C.DrainGainLing, C.DrainGainDef, C.DrainGainShen, C.DrainGainJY));
+		}
+		return FString::Join(Parts, TEXT(" · "));
+	}
+
+	// 单位状态标记（分号分隔的稳定英文 token，修改器据此上色 / 显示中文）。
+	FString UnitFlags(const FBattleCombatant& C, bool bActing)
+	{
+		TArray<FString> Tags;
+		Tags.Add(C.bAlive ? TEXT("alive") : TEXT("dead"));
+		if (C.bDefending) Tags.Add(TEXT("defend"));
+		if (bActing) Tags.Add(TEXT("acting"));
+		if (C.bAutoParty) Tags.Add(TEXT("auto"));
+		if (C.bBoss) Tags.Add(TEXT("boss"));
+		return FString::Join(Tags, TEXT(";"));
+	}
+
+	// 本场战斗的特殊规则（同样是分号分隔的 token，带值用 =）。
+	FString BattleFlags(const UBattleManager& B)
+	{
+		TArray<FString> Tags;
+		bool bAnyBoss = false;
+		for (const FBattleCombatant& E : B.Enemies)
+		{
+			if (E.bBoss) { bAnyBoss = true; break; }
+		}
+		if (bAnyBoss) Tags.Add(TEXT("boss"));
+		if (B.bOracleTrialActive) Tags.Add(TEXT("oracle"));
+		if (B.bGateAmbushBattle) Tags.Add(TEXT("ambush"));
+		if (B.bGateAmbushLastStand) Tags.Add(TEXT("laststand"));
+		if (B.bStoneBossForcedLoss) Tags.Add(TEXT("stoneboss"));
+		if (B.bShuaiGuoQuizBattle) Tags.Add(TEXT("quiz"));
+		if (B.bShuaiGuoAwaitAnswer) Tags.Add(FString::Printf(TEXT("quizawait=%d"), B.ShuaiGuoQuestionNo));
+		if (B.bNoRewards) Tags.Add(TEXT("noreward"));
+		if (B.bNoFlee) Tags.Add(TEXT("noflee"));
+		if (B.bNoItems) Tags.Add(TEXT("noitems"));
+		if (B.RoundLimitTurns > 0) Tags.Add(FString::Printf(TEXT("roundlimit=%d"), B.RoundLimitTurns));
+		return FString::Join(Tags, TEXT(";"));
+	}
+
+	// 战场实时监控：把 Ctl->Battle 的当前状态写进 battle.txt（与 state.txt 同一节流、同一 4Hz）。
+	// 不在战斗里也照写 `battle=0`：修改器据此区分「已连接但没在打」与「桥没在跑」。
+	// ⚠ 只读战斗数据，不改任何战斗状态。
+	void WriteBattleFile(const ABirdAdventurePlayerController* Ctl)
+	{
+		const UBattleManager* B = Ctl ? Ctl->Battle.Get() : nullptr;
+		FString Out;
+		Out += TEXT("v=1\n");
+
+		if (!B || B->Party.Num() <= 0)
+		{
+			Out += TEXT("battle=0\n");
+		}
+		else if (B->bEnded)
+		{
+			Out += TEXT("battle=0\nended=1\n");
+			Out += FString::Printf(TEXT("phase=%d\n"), (int32)B->Phase);
+			Out += FString::Printf(TEXT("end_title=%s\n"), *CleanField(B->EndTitle));
+			Out += FString::Printf(TEXT("end_sub=%s\n"), *CleanField(B->EndSub));
+		}
+		else
+		{
+			Out += TEXT("battle=1\nended=0\n");
+			Out += FString::Printf(TEXT("phase=%d\n"), (int32)B->Phase);
+			Out += FString::Printf(TEXT("turn=%d\n"), B->BattleTurns);
+			Out += FString::Printf(TEXT("menu=%d\n"), (int32)B->MenuScreen);
+			Out += FString::Printf(TEXT("turn_party=%d\n"), B->ActingPartyIdx);
+			Out += FString::Printf(TEXT("acting_side=%d\n"), (int32)B->ActingSide);
+			Out += FString::Printf(TEXT("acting_idx=%d\n"), B->ActingIdx);
+			Out += FString::Printf(TEXT("acting_timer=%.2f\n"), B->ActingTimer);
+			Out += FString::Printf(TEXT("action_name=%s\n"), *CleanField(B->ActionName));
+			Out += FString::Printf(TEXT("action_actor=%s\n"), *CleanField(B->ActionActor));
+			Out += FString::Printf(TEXT("action_side=%d\n"), (int32)B->ActionNameSide);
+			Out += FString::Printf(TEXT("action_time=%.2f\n"), B->ActionNameTime);
+			Out += FString::Printf(TEXT("flags=%s\n"), *BattleFlags(*B));
+
+			for (const FTurnOrderEntry& O : B->GetTurnOrder())
+			{
+				Out += FString::Printf(TEXT("order=%d\t%s\t%.0f\t%d\n"),
+					O.bEnemy ? 1 : 0, *CleanField(O.Name), O.Bar, O.bActing ? 1 : 0);
+			}
+			for (int32 i = 0; i < B->Party.Num(); ++i)
+			{
+				const FBattleCombatant& C = B->Party[i];
+				const bool bActing = B->ActingSide == 1 && B->ActingIdx == i;
+				Out += FString::Printf(TEXT("party=%d\t%s\t%d\t%d\t%d\t%d\t%.1f\t%s\t%s\n"),
+					i, *CleanField(C.Name), C.HP, C.MaxHP, C.MP, C.MaxMP, C.Bar,
+					*UnitFlags(C, bActing), *BuffSummary(C));
+			}
+			for (int32 i = 0; i < B->Enemies.Num(); ++i)
+			{
+				const FBattleCombatant& C = B->Enemies[i];
+				const bool bActing = B->ActingSide == 2 && B->ActingIdx == i;
+				Out += FString::Printf(TEXT("enemy=%d\t%s\t%s\t%d\t%d\t%d\t%d\t%.1f\t%s\t%s\n"),
+					i, *CleanField(C.Name), *C.MonsterID.ToString(), C.HP, C.MaxHP, C.MP, C.MaxMP, C.Bar,
+					*UnitFlags(C, bActing), *BuffSummary(C));
+			}
+			const TArray<FString>& LogLines = B->Log;
+			const int32 FirstLine = FMath::Max(0, LogLines.Num() - 8);
+			for (int32 i = FirstLine; i < LogLines.Num(); ++i)
+			{
+				Out += FString::Printf(TEXT("log=%s\n"), *CleanField(LogLines[i]));
+			}
+		}
+
+		IFileManager::Get().MakeDirectory(*TrainerDir(), true);
+		FFileHelper::SaveStringToFile(Out, *TrainerBattlePath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	}
+
 	void WriteStateFile(UWorld* World, APlayerController* PC, ABirdCharacter* Bird, UCursorAdventureGameInstance* GI)
 	{
 		if (!GI) return;
@@ -161,6 +300,7 @@ namespace
 
 		IFileManager::Get().MakeDirectory(*TrainerDir(), true);
 		FFileHelper::SaveStringToFile(Txt, *TrainerStatePath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		WriteBattleFile(Ctl);
 	}
 }
 

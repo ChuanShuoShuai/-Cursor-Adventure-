@@ -4,6 +4,9 @@
 `AdventureTrainerBridge.cpp` 拷到 `Source/CursorAdventure/Private/`，
 然后按下面对 3 个既有文件各改一处（行号为 UE 5.9 时的大致位置，按代码片段定位为准）。
 
+> 战场监控（`battle.txt`）完全由桥的 `WriteStateFile` 顺带写出（读 `ABirdAdventurePlayerController::Battle`），
+> 不需要在任何既有文件里再加钩子；从旧版桥升级时只需替换上面 2 个文件。
+
 > 目标工程：《鼠标》（CursorAdventure，模块 `CursorAdventure`，UE 5.8 / 5.9）。
 > UBT 会自动编入新文件，不需要改 `.Build.cs`（`InputCore` 已是 Public 依赖）。
 
@@ -108,6 +111,7 @@ if (!d) T.HP -= AdventureTrainerBridge::EnemyDamageTaken(T.HP, Dmg);
 2. 看 `<ProjectSavedDir>/Trainer/state.txt` 是否约每 0.25s 刷新；打开修改器应显示 `● 已连接`。
 3. 依次试：主角飞行（空格升 / Ctrl·C 降 / WASD 平移）、2× 加速、传送到地点、无敌、一击必杀。
 4. 关闭修改器（`cmd.txt` 被写回全 0）后：飞行落地、速度恢复 660、无敌/一击必杀失效。
+5. 进入任意战斗：修改器「战场监控 · 实时」页应显示回合/阶段/双方卡片/行动顺序/日志（`Saved/Trainer/battle.txt` 每 ~0.25s 刷新）；非战斗时显示「当前不在战斗中」。
 
 ## 协议速查
 
@@ -125,4 +129,17 @@ map=<FName>    map_label=<显示名>
 state=<EAdventureState 整型>   flying=0|1
 x= y= z= foot_z=
 spot=<名称>,<x>,<y>,<脚底z>      （每个地点一行）
+
+battle.txt（游戏→修改器；约 4Hz，战场实时监控；单位行用制表符分列）
+v=1
+battle=1|0  ended=0|1
+phase=<EBattlePhase 整型>  turn=<BattleTurns>  menu=<EMenuScreen 整型>  turn_party=<ActingPartyIdx>
+acting_side=0|1|2  acting_idx=<下标/-1>  acting_timer=<秒>
+action_name=<最近出招>  action_actor=<出手者>  action_side=<0|1|2>  action_time=<秒>
+flags=boss;oracle;ambush;laststand;stoneboss;quiz;quizawait=<题号>;noreward;noflee;noitems;roundlimit=<N>
+order=<0我/1敌>\t<名字>\t<行动条>\t<0|1 当前行动>
+party=<下标>\t<名字>\t<HP>\t<上限>\t<真气>\t<上限>\t<行动条>\t<状态tags>\t<Buff摘要>
+enemy=<下标>\t<名字>\t<MonsterID>\t<HP>\t<上限>\t<真气>\t<上限>\t<行动条>\t<状态tags>\t<Buff摘要>
+log=<最近 8 条战斗日志>
+（不在战斗时只写 v=1 / battle=0；结算后写 battle=0 / ended=1 / phase / end_title / end_sub）
 ```

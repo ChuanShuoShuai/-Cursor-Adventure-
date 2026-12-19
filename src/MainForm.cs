@@ -91,6 +91,18 @@ internal sealed class MainForm : Form
     private string _spotsKey = "";
     private System.Windows.Forms.Timer _liveTimer = null!;
 
+    // ---- 战场实时监控页 ----
+    private Button _modeBattleBtn = null!;
+    private Control _battlePage = null!;
+    private Label _battleStatus = null!, _battleFlagsLabel = null!, _battleOrder = null!;
+    private Label _partyHeader = null!, _enemyHeader = null!;
+    private TableLayoutPanel _partyList = null!, _enemyList = null!;
+    private BattleLogView _battleLog = null!;
+    private BattleState _battle = new();
+    private string _battleSig = "";
+    private readonly List<BattleUnitCard> _partyCards = new();
+    private readonly List<BattleUnitCard> _enemyCards = new();
+
     public MainForm(string? startDir = null)
     {
         _startDir = startDir;
@@ -177,7 +189,7 @@ internal sealed class MainForm : Form
         };
         var sub = new Label
         {
-            Text = "存档修改（离线） + 游戏内实时修改（飞行 / 加速 / 传送 / 无敌…）· 不注入、不联网",
+            Text = "存档修改（离线） + 游戏内实时修改（飞行 / 加速 / 传送 / 无敌…）+ 战场实时监控 · 不注入、不联网",
             Font = Ui.F85,
             ForeColor = Ui.Sub,
             AutoSize = true,
@@ -317,8 +329,11 @@ internal sealed class MainForm : Form
 
         _savePage = BuildSavePage();
         _livePage = BuildLivePage();
+        _battlePage = BuildBattlePage();
         _livePage.Visible = false;
+        _battlePage.Visible = false;
         outer.Controls.Add(_livePage, 0, 1);
+        outer.Controls.Add(_battlePage, 0, 1);
         outer.Controls.Add(_savePage, 0, 1);
         return outer;
     }
@@ -344,8 +359,14 @@ internal sealed class MainForm : Form
         _modeLiveBtn.Margin = new Padding(0, 0, 8, 0);
         _modeLiveBtn.Click += (_, _) => SetMode(1);
 
+        _modeBattleBtn = Ui.Btn("战场监控 · 实时");
+        _modeBattleBtn.Size = new Size(TextRenderer.MeasureText(_modeBattleBtn.Text, Ui.F10B, new Size(400, 40), TextFormatFlags.NoPadding).Width + 34, 34);
+        _modeBattleBtn.Margin = new Padding(0, 0, 8, 0);
+        _modeBattleBtn.Click += (_, _) => SetMode(2);
+
         f.Controls.Add(_modeSaveBtn);
         f.Controls.Add(_modeLiveBtn);
+        f.Controls.Add(_modeBattleBtn);
         return f;
     }
 
@@ -354,8 +375,10 @@ internal sealed class MainForm : Form
         _mode = m;
         if (_savePage != null) _savePage.Visible = m == 0;
         if (_livePage != null) _livePage.Visible = m == 1;
+        if (_battlePage != null) _battlePage.Visible = m == 2;
         StyleModeButton(_modeSaveBtn, m == 0);
         StyleModeButton(_modeLiveBtn, m == 1);
+        StyleModeButton(_modeBattleBtn, m == 2);
     }
 
     private static void StyleModeButton(Button b, bool on)
@@ -883,6 +906,299 @@ internal sealed class MainForm : Form
             Ui.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
     }
 
+    // ---- 战场实时监控页 ----
+
+    private Control BuildBattlePage()
+    {
+        var t = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Ui.Bg,
+            ColumnCount = 1,
+            RowCount = 5,
+            Padding = new Padding(0, 2, 0, 0),
+        };
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        t.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+        t.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+        t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        t.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        t.RowStyles.Add(new RowStyle(SizeType.Absolute, 208));
+
+        _battleStatus = new Label
+        {
+            Text = "○ 未连接 —— 启动含修改器桥的游戏并进入存档后自动连接",
+            Font = Ui.F10B,
+            ForeColor = Ui.Sub,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            BackColor = Ui.Bg,
+        };
+        t.Controls.Add(_battleStatus, 0, 0);
+
+        _battleFlagsLabel = new Label
+        {
+            Text = "",
+            Font = Ui.F9,
+            ForeColor = Ui.Gold,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            BackColor = Ui.Bg,
+        };
+        t.Controls.Add(_battleFlagsLabel, 0, 1);
+
+        var cols = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Ui.Bg,
+            Margin = new Padding(0),
+        };
+        cols.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        cols.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        cols.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        _partyList = MakeUnitList(out _partyHeader, "我方");
+        _enemyList = MakeUnitList(out _enemyHeader, "敌方");
+
+        var partyBox = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = Ui.Bg,
+            Margin = new Padding(0, 0, 6, 0),
+        };
+        partyBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        partyBox.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+        partyBox.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        partyBox.Controls.Add(_partyHeader, 0, 0);
+        partyBox.Controls.Add(_partyList, 0, 1);
+
+        var enemyBox = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = Ui.Bg,
+            Margin = new Padding(6, 0, 0, 0),
+        };
+        enemyBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        enemyBox.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+        enemyBox.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        enemyBox.Controls.Add(_enemyHeader, 0, 0);
+        enemyBox.Controls.Add(_enemyList, 0, 1);
+
+        cols.Controls.Add(partyBox, 0, 0);
+        cols.Controls.Add(enemyBox, 1, 0);
+        t.Controls.Add(cols, 0, 2);
+
+        _battleOrder = new Label
+        {
+            Text = "行动顺序：—",
+            Font = Ui.F9,
+            ForeColor = Ui.Sub,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            BackColor = Ui.Bg,
+        };
+        t.Controls.Add(_battleOrder, 0, 3);
+
+        _battleLog = new BattleLogView
+        {
+            Dock = DockStyle.Fill,
+            EmptyText = "（当前不在战斗中）",
+            Margin = new Padding(0, 0, 0, 6),
+        };
+        t.Controls.Add(_battleLog, 0, 4);
+        return t;
+    }
+
+    private static TableLayoutPanel MakeUnitList(out Label header, string title)
+    {
+        header = new Label
+        {
+            Text = title,
+            Font = Ui.F10B,
+            ForeColor = Ui.Text,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            BackColor = Ui.Bg,
+            Padding = new Padding(2, 0, 0, 0),
+        };
+        var list = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            AutoScroll = true,
+            BackColor = Ui.Bg,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+        };
+        list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        return list;
+    }
+
+    private void UpdateBattleUi()
+    {
+        if (_battleStatus == null) return;
+        var st = _battle;
+
+        // ---- 顶部状态行 ----
+        if (!_live.Fresh)
+        {
+            _battleStatus.Text = "○ 未连接 —— 启动含修改器桥的游戏并进入存档后自动连接";
+            _battleStatus.ForeColor = Ui.Sub;
+        }
+        else if (!st.Fresh)
+        {
+            _battleStatus.Text = "○ 游戏已连接，但未收到战场数据 —— 需使用含战场监控输出的桥接版（重新编译游戏）";
+            _battleStatus.ForeColor = Ui.Gold;
+        }
+        else if (st.Ended)
+        {
+            string tail = string.IsNullOrEmpty(st.EndSub) ? "" : " — " + st.EndSub;
+            _battleStatus.Text = $"● 战斗结束 · {st.EndTitle}{tail}";
+            _battleStatus.ForeColor = Ui.Gold;
+        }
+        else if (st.InBattle)
+        {
+            string actor = "";
+            if (st.Phase == 1)
+            {
+                if (st.TurnParty >= 0 && st.TurnParty < st.Party.Count)
+                    actor = $" · 轮到 {st.Party[st.TurnParty].Name}";
+            }
+            else if (st.ActingSide == 1 && st.ActingIdx >= 0 && st.ActingIdx < st.Party.Count)
+            {
+                actor = $" · {st.Party[st.ActingIdx].Name} 出手中";
+            }
+            else if (st.ActingSide == 2 && st.ActingIdx >= 0 && st.ActingIdx < st.Enemies.Count)
+            {
+                actor = $" · {st.Enemies[st.ActingIdx].Name} 出手中";
+            }
+
+            string action = "";
+            if (!string.IsNullOrEmpty(st.ActionName) && st.ActionTime < 5f)
+            {
+                string who = string.IsNullOrEmpty(st.ActionActor) ? "" : st.ActionActor + " · ";
+                action = $" · 最近出招：{who}{st.ActionName}";
+            }
+
+            _battleStatus.Text = $"● 战斗中 · 第 {st.Turn} 回合 · {st.PhaseText}{actor}{action}";
+            _battleStatus.ForeColor = Ui.Ok;
+        }
+        else
+        {
+            _battleStatus.Text = "● 已连接 · 当前不在战斗中（进入战斗后自动显示）";
+            _battleStatus.ForeColor = Ui.Sub;
+        }
+
+        // ---- 本场规则标签 ----
+        var flagLabels = (st.Fresh && (st.InBattle || st.Ended)) ? st.FlagLabels() : new List<string>();
+        _battleFlagsLabel.Text = flagLabels.Count > 0 ? "本场规则：" + string.Join(" · ", flagLabels) : "";
+
+        // ---- 单位卡片（结构变了才重建）----
+        bool showUnits = st.Fresh && st.InBattle;
+        string sig = showUnits
+            ? "in|" + string.Join(",", st.Party.Select(u => u.Name + "/" + u.MonsterId))
+              + "|" + string.Join(",", st.Enemies.Select(u => u.Name + "/" + u.MonsterId))
+            : "off|" + (st.Fresh ? 1 : 0) + "|" + (st.Ended ? 1 : 0) + "|" + st.EndTitle;
+        if (sig != _battleSig)
+        {
+            _battleSig = sig;
+            string placeholder = PlaceholderText(st);
+            RebuildCardList(_partyList, _partyCards, showUnits ? st.Party : new List<BattleUnit>(), false,
+                showUnits ? "" : placeholder);
+            RebuildCardList(_enemyList, _enemyCards, showUnits ? st.Enemies : new List<BattleUnit>(), true,
+                showUnits ? "" : placeholder);
+        }
+        SyncCards(_partyCards, st.Party, showUnits);
+        SyncCards(_enemyCards, st.Enemies, showUnits);
+
+        _partyHeader.Text = showUnits ? $"我方（{st.Party.Count}）" : "我方";
+        _enemyHeader.Text = showUnits ? $"敌方（{st.Enemies.Count}）" : "敌方";
+
+        // ---- 行动顺序 ----
+        if (showUnits && st.Order.Count > 0)
+        {
+            var parts = st.Order.Select(o => $"{(o.Acting ? "★ " : "")}{o.Name}（{(o.IsEnemy ? "敌" : "我")}·{o.Bar:0}%）");
+            _battleOrder.Text = "行动顺序：" + string.Join(" → ", parts);
+        }
+        else
+        {
+            _battleOrder.Text = "行动顺序：—";
+        }
+
+        // ---- 战斗日志 ----
+        _battleLog.Lines = st.Fresh && st.InBattle ? st.Log.ToArray() : Array.Empty<string>();
+        _battleLog.EmptyText = !_live.Fresh
+            ? "（未连接）"
+            : (!st.Fresh ? "（未收到战场数据）" : (st.Ended ? $"战斗结束：{st.EndTitle}" : "（当前不在战斗中）"));
+        _battleLog.Invalidate();
+    }
+
+    private string PlaceholderText(BattleState st)
+    {
+        if (!_live.Fresh) return "（未连接：启动游戏并进入存档后自动连接）";
+        if (!st.Fresh) return "（未收到战场数据：需使用含战场监控输出的桥接版）";
+        if (st.Ended) return $"（战斗已结束：{st.EndTitle}）";
+        return "（当前不在战斗中：进入战斗后自动显示）";
+    }
+
+    private static void RebuildCardList(TableLayoutPanel list, List<BattleUnitCard> cards, List<BattleUnit> units,
+        bool isEnemy, string placeholder)
+    {
+        list.SuspendLayout();
+        list.Controls.Clear();
+        list.RowStyles.Clear();
+        cards.Clear();
+        list.RowCount = 0;
+        if (units.Count == 0)
+        {
+            var lbl = new Label
+            {
+                Text = placeholder,
+                Font = Ui.F9,
+                ForeColor = Ui.Sub,
+                Dock = DockStyle.Fill,
+                Height = 64,
+                TextAlign = ContentAlignment.MiddleCenter,
+                BackColor = Ui.Bg,
+                Margin = new Padding(0, 8, 0, 0),
+            };
+            list.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
+            list.RowCount = 1;
+            list.Controls.Add(lbl, 0, 0);
+        }
+        else
+        {
+            list.RowCount = units.Count;
+            for (int i = 0; i < units.Count; i++)
+            {
+                var card = new BattleUnitCard { Unit = units[i], IsEnemy = isEnemy, Dock = DockStyle.Fill };
+                list.RowStyles.Add(new RowStyle(SizeType.Absolute, 90));
+                list.Controls.Add(card, 0, i);
+                cards.Add(card);
+            }
+        }
+        list.ResumeLayout();
+    }
+
+    private static void SyncCards(List<BattleUnitCard> cards, List<BattleUnit> units, bool showUnits)
+    {
+        if (!showUnits) return;
+        for (int i = 0; i < cards.Count && i < units.Count; i++)
+        {
+            cards[i].Unit = units[i];
+            cards[i].Invalidate();
+        }
+    }
+
     private Control BuildFooter()
     {
         _footer = new Label
@@ -964,7 +1280,9 @@ internal sealed class MainForm : Form
         {
             _trainerDir = TrainerClient.ResolveTrainerDir(_saveDir, out _);
             _live = TrainerClient.ReadState(_trainerDir);
+            _battle = TrainerClient.ReadBattle(_trainerDir);
             UpdateLiveUi();
+            UpdateBattleUi();
         }
         catch { /* 忽略瞬时 IO 异常 */ }
     }
