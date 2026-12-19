@@ -113,6 +113,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 - 每次离线保存会把盘上当前档写入 `.sav.bak`（仅保留最近一次原始档）。
 - 不修改 `MouseAdventure_Settings.sav`；实时修改不写任何存档。
 - 离线保存时检测到游戏/编辑器在运行会弹确认；实时修改请在「游戏内修改」页使用。
+- 一直「未连接」时看状态行：提示「检测到游戏在运行，但未收到桥数据」= 正在运行的游戏版本没包含桥接（旧打包版，或只重编了编辑器未重新打包）；重编译/重新打包游戏后，`%LOCALAPPDATA%\CursorAdventure\Saved\Trainer\state.txt`（发行版）或工程 `Saved/Trainer/state.txt`（编辑器）约每 0.25s 刷新。
 
 ## License
 

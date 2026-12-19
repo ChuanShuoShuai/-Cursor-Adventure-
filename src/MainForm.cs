@@ -100,6 +100,8 @@ internal sealed class MainForm : Form
     private BattleLogView _battleLog = null!;
     private BattleState _battle = new();
     private string _battleSig = "";
+    private static DateTime _gameProbeAt = DateTime.MinValue;
+    private static bool _gameProbeRunning;
     private readonly List<BattleUnitCard> _partyCards = new();
     private readonly List<BattleUnitCard> _enemyCards = new();
 
@@ -1051,7 +1053,7 @@ internal sealed class MainForm : Form
         // ---- 顶部状态行 ----
         if (!_live.Fresh)
         {
-            _battleStatus.Text = "○ 未连接 —— 启动含修改器桥的游戏并进入存档后自动连接";
+            _battleStatus.Text = NotConnectedHint();
             _battleStatus.ForeColor = Ui.Sub;
         }
         else if (!st.Fresh)
@@ -1287,6 +1289,20 @@ internal sealed class MainForm : Form
         catch { /* 忽略瞬时 IO 异常 */ }
     }
 
+    /// <summary>未收到 state.txt 时的状态行：区分「游戏没开」与「游戏在跑但没带桥」（旧打包版 / 只编了编辑器）。</summary>
+    private static string NotConnectedHint()
+    {
+        var now = DateTime.UtcNow;
+        if (now - _gameProbeAt >= TimeSpan.FromSeconds(2))
+        {
+            _gameProbeAt = now;
+            _gameProbeRunning = SaveLocator.IsGameRunning();
+        }
+        return _gameProbeRunning
+            ? "○ 检测到游戏在运行，但未收到桥数据 —— 当前游戏版本未包含修改器桥，请重新编译 / 重新打包游戏"
+            : "○ 未连接 —— 启动含修改器桥的游戏并进入存档后自动连接";
+    }
+
     private void UpdateLiveUi()
     {
         if (_liveStatus == null) return;
@@ -1298,7 +1314,7 @@ internal sealed class MainForm : Form
         }
         else
         {
-            _liveStatus.Text = "○ 未连接 —— 启动含修改器桥的游戏并进入存档后自动连接";
+            _liveStatus.Text = NotConnectedHint();
             _liveStatus.ForeColor = Ui.Sub;
         }
         RebuildSpotsCombo();
