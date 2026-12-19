@@ -23,6 +23,14 @@ internal static class Program
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+
+        // 开屏警告（仅界面模式；上面的命令行模式早已返回，不弹窗）：
+        // 选「退出」/ 关窗 ⇒ 直接结束，不创建主窗口。
+        using (var warning = new WarningDialog())
+        {
+            if (warning.ShowDialog() != DialogResult.OK) return 0;
+        }
+
         Application.Run(new MainForm(startDir));
         return 0;
     }
